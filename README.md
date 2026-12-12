@@ -24,7 +24,7 @@ Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
 .\MonitorBrightness-UI.ps1
 ```
 
-Opens a small window with one brightness slider per detected monitor. Changes apply immediately as you drag the slider.
+Opens a small window with one brightness slider per detected monitor. Changes apply as you drag the slider, easing towards the new value instead of jumping.
 
 ![Screenshot placeholder](screenshot.png)
 

@@ -82,6 +82,7 @@ foreach ($hMonitor in [MonitorControl]::GetLogicalMonitorHandles()) {
                 Name   = if ($pm.szPhysicalMonitorDescription) { $pm.szPhysicalMonitorDescription } else { "Monitor $index" }
                 Min    = $min
                 Max    = $max
+                Cur    = $cur
                 Pct    = $pct
             })
         }
@@ -105,6 +106,35 @@ $window.WindowStartupLocation = "CenterScreen"
 
 $outer = New-Object System.Windows.Controls.StackPanel
 $outer.Margin = New-Object System.Windows.Thickness(16)
+
+# --- Easing ---
+# Each tick moves every monitor a fraction of the remaining distance to its
+# slider position, so brightness glides instead of jumping. It keeps following
+# while the slider is being dragged and stops once everything has settled.
+$script:easeFactor = 0.25   # share of the remaining distance covered per tick
+$script:states     = New-Object System.Collections.Generic.List[object]
+$script:easeTimer  = New-Object System.Windows.Threading.DispatcherTimer
+$script:easeTimer.Interval = [TimeSpan]::FromMilliseconds(40)
+$script:easeTimer.Add_Tick({
+    $moving = $false
+    foreach ($d in $script:states) {
+        $diff = $d.Target - $d.Current
+        if ([Math]::Abs($diff) -lt 0.5) { continue }
+
+        $step = $diff * $script:easeFactor
+        if ([Math]::Abs($step) -lt 1) { $step = [Math]::Sign($diff) }   # at least one raw unit
+        if ([Math]::Abs($step) -gt [Math]::Abs($diff)) { $step = $diff }
+        $d.Current += $step
+
+        $raw = [int][Math]::Round($d.Current)
+        if ($raw -ne $d.Sent) {
+            [MonitorControl]::SetMonitorBrightness($d.Handle, [uint32]$raw) | Out-Null
+            $d.Sent = $raw
+        }
+        if ([Math]::Abs($d.Target - $d.Current) -ge 0.5) { $moving = $true }
+    }
+    if (-not $moving) { $script:easeTimer.Stop() }
+})
 
 foreach ($mon in $script:monitors) {
     $gb = New-Object System.Windows.Controls.GroupBox
@@ -151,20 +181,27 @@ foreach ($mon in $script:monitors) {
     $inner.Children.Add($grid)  | Out-Null
 
     # Store everything needed in Tag to avoid closure issues
-    $slider.Tag = @{
-        Handle = $mon.Handle
-        Min    = $mon.Min
-        Max    = $mon.Max
-        Label  = $lbl
+    # Current = what the monitor is showing now, Target = where the slider points.
+    # The easing timer below walks Current towards Target.
+    $state = @{
+        Handle  = $mon.Handle
+        Min     = $mon.Min
+        Max     = $mon.Max
+        Label   = $lbl
+        Current = [double]$mon.Cur
+        Target  = [double]$mon.Cur
+        Sent    = [int]$mon.Cur
     }
+    $slider.Tag = $state
+    $script:states.Add($state)
 
     $slider.Add_ValueChanged({
         $sl  = $args[0]
         $pct = [int]$sl.Value
         $d   = $sl.Tag
         $d.Label.Text = "$pct%"
-        $raw = [uint32]([Math]::Round($d.Min + ($d.Max - $d.Min) * $pct / 100.0))
-        [MonitorControl]::SetMonitorBrightness($d.Handle, $raw) | Out-Null
+        $d.Target = [Math]::Round($d.Min + ($d.Max - $d.Min) * $pct / 100.0)
+        if (-not $script:easeTimer.IsEnabled) { $script:easeTimer.Start() }
     })
 
     $gb.Content = $inner
